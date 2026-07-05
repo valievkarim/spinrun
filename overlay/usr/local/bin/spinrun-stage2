@@ -1,4 +1,6 @@
-#!/bin/sh
+#!/bin/ash
+# shellcheck shell=dash
+# shellcheck disable=SC2094
 set -o errexit -o nounset -o pipefail
 [ "${XTRACE:-0}" = "1" ] && set -o xtrace
 
@@ -36,25 +38,25 @@ debug "active_console: $active_console"
 # see io_mode descriptions in code comments in `spinrun`
 case "$io_mode" in
     plain_serial)
-        stty raw -echo -onlcr -isig -icanon -iexten -icrnl -ixon -ixoff < "$active_console"
+        stty raw -echo -onlcr -isig -icanon -iexten -icrnl -ixon -ixoff <"$active_console"
 
         ret=0
-        sh $SH_OPTS -c "$cmd" < "$active_console" > "$active_console" 2>&1 || ret=$?
+        sh $SH_OPTS -c "$cmd" <"$active_console" >"$active_console" 2>&1 || ret=$?
         if [ -e /dev/virtio-ports/org.spinrun.v1.exitcode ]; then
-            echo $ret > /dev/virtio-ports/org.spinrun.v1.exitcode
+            echo $ret >/dev/virtio-ports/org.spinrun.v1.exitcode
         fi
         ;;
 
     normal_tty)
-        eval "$(resize)" < "$active_console" > "$active_console" 2>&1
+        eval "$(resize)" <"$active_console" >"$active_console" 2>&1
         ret=0
-        sh $SH_OPTS -c "$cmd" < "$active_console" > "$active_console" 2>&1 || ret=$?
+        sh $SH_OPTS -c "$cmd" <"$active_console" >"$active_console" 2>&1 || ret=$?
         if [ -e /dev/virtio-ports/org.spinrun.v1.exitcode ]; then
-            echo $ret > /dev/virtio-ports/org.spinrun.v1.exitcode
+            echo $ret >/dev/virtio-ports/org.spinrun.v1.exitcode
         fi
         ;;
 
-    separate_output)
+    separate_output | combined_output)
 
         # We need to pass stdin, stdout and stderr through cat, so that cmd will see
         # /proc/self/fd/{0,1,2} as anonymous pipes, not as device symlinks. Otherwise if
@@ -63,18 +65,18 @@ case "$io_mode" in
 
         fifo="$(mktemp -u)"
         mkfifo "$fifo"
-        
+
         # Stdin needed to be read in background, so that if cmd exits before stdin is over,
         # we ignore what's left there and don't wait for it to close.
-        
+
         # First send stdin to fifo:
-        cat < /dev/virtio-ports/org.spinrun.v1.stdin > "$fifo" &
+        cat </dev/virtio-ports/org.spinrun.v1.stdin >"$fifo" &
         cat_pid=$!
 
         # Open fifo as fd 7 and then delete it, just to not clutter /tmp/ for our command.
         # Could open it as fd 0, but want to make sure that after command exits, the
         # following code will not interfere with that fifo/device
-        exec 7< "$fifo"
+        exec 7<"$fifo"
         rm "$fifo"
         {
             # One more cat for stdin, so that cmd will see it as anonymous pipe and not
@@ -84,7 +86,11 @@ case "$io_mode" in
                 # Stdin is duped to fd 0 now, close fd 7 to not leak it to the command
                 exec 7<&-
                 ret=0
-                sh $SH_OPTS -c "$cmd"|| ret=$? 
+                if [ "$io_mode" = "separate_output" ]; then
+                    sh $SH_OPTS -c "$cmd" || ret=$?
+                else
+                    sh $SH_OPTS -c "$cmd" 2>&1 || ret=$?
+                fi
 
                 # Command done, stdin is not interesting anymore, kill the background cat.
                 # Could consume something not intended for cmd, then it's lost, can do
@@ -93,42 +99,27 @@ case "$io_mode" in
                 kill $cat_pid 2>/dev/null || true
                 wait $cat_pid 2>/dev/null || true
 
-                echo "$ret" > /dev/virtio-ports/org.spinrun.v1.exitcode
+                echo "$ret" >/dev/virtio-ports/org.spinrun.v1.exitcode
 
-            # Send stdout to virtio port through cat, so that cmd sees anonymous pipe and
-            # not device symlink (so it can be reopened). This cat is run synchronously,
-            # so that when cmd exits, cat runs till all output is sent to virtio port
-            ) | cat > /dev/virtio-ports/org.spinrun.v1.stdout
+                # Send stdout to virtio port through cat, so that cmd sees anonymous pipe and
+                # not device symlink (so it can be reopened). This cat is run synchronously,
+                # so that when cmd exits, cat runs till all output is sent to virtio port
+            ) | /usr/local/bin/spinrun-lp-encode >/dev/virtio-ports/org.spinrun.v1.stdout
 
-        # Same for stderr as for stdout  
-        } 2>&1 | cat > /dev/virtio-ports/org.spinrun.v1.stderr
+            # Same for stderr as for stdout
+        } 2>&1 | /usr/local/bin/spinrun-lp-encode >/dev/virtio-ports/org.spinrun.v1.stderr
 
         # We have closed fd 7 in subshell, but here in parent shell it's still open,
         # so close it
         exec 7<&-
-        ;;
 
-    combined_output)
-    
-        fifo=$(mktemp -u)
-        mkfifo "$fifo"
-        
-        # Same as above, async (background) cat for stdin first to fifo and second cat to
-        # anonymous pipe. Synchronous cat for stdout and stderr - single one for both, cmd
-        # will see single anonymous pipe.
-        cat < /dev/virtio-ports/org.spinrun.v1.stdin > "$fifo" &
-        cat_pid=$!
-        exec 7< "$fifo"
-        rm "$fifo"
-        cat <&7 | (
-            exec 7<&-
-            ret=0
-            sh $SH_OPTS -c "$cmd" 2>&1 || ret=$?
-            kill $cat_pid 2>/dev/null || true
-            wait $cat_pid 2>/dev/null || true
-            echo "$ret" > /dev/virtio-ports/org.spinrun.v1.exitcode
-        ) | cat > /dev/virtio-ports/org.spinrun.v1.combined-output
-        exec 7<&-
+        if [ -e "/dev/virtio-ports/org.spinrun.v1.poweroff" ]; then
+            sync
+            debug "wait for poweroff signal.."
+            poweroff_signal="$(head -c 3 </dev/virtio-ports/org.spinrun.v1.poweroff)"
+            debug "got poweroff signal: $poweroff_signal"
+        fi
+
         ;;
 
     *)

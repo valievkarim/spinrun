@@ -14,7 +14,10 @@ fi
 ARCH="$1"
 DL_DIR="$2"
 
-[ "${ARCH}" = "aarch64" ] || [ "${ARCH}" = "x86_64" ] || { echo "ARCH must be aarch64 or x86_64"; exit 1; }
+[ "${ARCH}" = "aarch64" ] || [ "${ARCH}" = "x86_64" ] || {
+    echo "ARCH must be aarch64 or x86_64"
+    exit 1
+}
 
 VER="3.21.3"
 URL="https://dl-cdn.alpinelinux.org/alpine/v${VER%.*}/releases/${ARCH}"
@@ -22,9 +25,7 @@ URL="https://dl-cdn.alpinelinux.org/alpine/v${VER%.*}/releases/${ARCH}"
 rm -f "${DL_DIR}"/{arch.txt,vmlinuz-virt,modloop-virt,initramfs-virt,alpine-minirootfs.tar.gz}
 
 cd "${DL_DIR}"
-echo "${ARCH}" > arch.txt
-
-set -o xtrace
+echo "${ARCH}" >arch.txt
 
 curl -o vmlinuz-virt "${URL}/netboot/vmlinuz-virt"
 curl -o modloop-virt "${URL}/netboot/modloop-virt"

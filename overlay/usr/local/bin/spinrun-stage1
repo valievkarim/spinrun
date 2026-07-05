@@ -1,4 +1,6 @@
-#!/bin/sh
+#!/bin/ash
+# shellcheck shell=dash
+# shellcheck disable=SC2016
 set -o nounset -o errexit -o pipefail
 [ "${XTRACE:-0}" = "1" ] && set -o xtrace
 
@@ -15,10 +17,8 @@ ln -sf /proc/self/fd/1 /dev/stdout
 ln -sf /proc/self/fd/2 /dev/stderr
 
 mount -t cgroup2 none /sys/fs/cgroup
-modprobe virtio_pci
 modprobe virtio_net
 modprobe virtio_blk
-modprobe virtio_scsi
 modprobe qemu_fw_cfg
 
 mdev -s -f

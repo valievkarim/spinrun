@@ -4,12 +4,15 @@
 .DS_Store
 /.idea/
 /.vscode/
-
 /dl/
 /tmp/
 /arm/initramfs
 /arm/vmlinuz
+/arm/base-initramfs
 /x86/initramfs
 /x86/vmlinuz
+/x86/base-initramfs
 /arm/arch.txt
 /x86/arch.txt
+/.ash_history
+/spinrun.tar.gz

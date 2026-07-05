@@ -1,5 +1,9 @@
-#!/bin/sh
+#!/bin/ash
+# shellcheck shell=dash
 set -o nounset -o errexit -o pipefail
 [ "${XTRACE:-0}" = "1" ] && set -o xtrace
 
-/usr/local/bin/spinrun-stage1 || { echo "init failed" >&2; poweroff -f; }
+/usr/local/bin/spinrun-stage1 || {
+    echo "init failed" >&2
+    poweroff -f
+}

@@ -1,0 +1,43 @@
+#!/bin/sh
+
+set -o nounset
+set -o errexit
+
+[ "${YTRACE:-0}" = "1" ] && set -o xtrace
+debug() { :; }
+
+if [ "$(uname)" = "Linux" ]; then
+    CHUNK=30000
+else
+    CHUNK=8000
+fi
+
+FIFO="$(mktemp -u)"
+mkfifo "$FIFO"
+exec 3<>"$FIFO"
+rm "$FIFO"
+
+debug "check fifo size"
+if timeout 100 head -c $CHUNK /dev/zero >&3; then
+    head -c $CHUNK <&3 >/dev/null
+    debug "check fifo size successfull"
+else
+    echo "check fifo size failed: write $CHUNK bytes to fifo timeouted" >&2
+    exit 1
+fi
+
+while :; do
+    debug "will read chunk of data"
+    len=$(dd bs="$CHUNK" count=1 2>/dev/null | tee -a /dev/fd/3 | wc -c | tr -d '[:space:]')
+    debug "got chunk of len: $len"
+
+    if [ "$len" -eq 0 ]; then
+        printf '00000'
+        break
+    fi
+    debug "will send length prefix: $(printf '%05d' "$len")"
+    printf '%05d' "$len"
+    debug "will transfer $len bytes of data"
+    head -c "$len" <&3
+    debug "transfer of chunk done"
+done

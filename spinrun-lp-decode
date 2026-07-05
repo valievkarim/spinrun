@@ -1,0 +1,84 @@
+#!/bin/sh
+
+set -o nounset
+set -o errexit
+
+[ "${YTRACE:-0}" = "1" ] && set -o xtrace
+debug() { :; }
+error() { (echo "[ERROR] $*" >&2) || true; }
+
+trap 'echo "error: dd or tee failed" >&2; exit 1' USR1
+
+script_pid="$$"
+
+started=0
+
+# exit code 63 = truncated input, 65 = malformed input
+
+while :; do
+    prefix="$(dd bs=1 count=5 2>/dev/null)"
+    case "$prefix" in
+        "")
+            if [ "$started" = 1 ]; then
+                error "decode error: unexpected EOF, no prefix has been read"
+                exit 63
+            fi
+            break
+            ;;
+        00000)
+            break
+            ;;
+        [0-9] | [0-9][0-9] | [0-9][0-9][0-9] | [0-9][0-9][0-9][0-9])
+            error "decode error: unexpected EOF, prefix truncated"
+            exit 63
+            ;;
+        [0-9][0-9][0-9][0-9][0-9])
+            started=1
+            # shellcheck disable=SC2003 # keep the well-tested expr conversion for zero-padded decimal prefixes
+            len=$(expr "$prefix" + 0)
+
+            remaining="$len"
+            while [ "$remaining" -gt 0 ]; do
+                {
+                    read_len="$(
+                        (
+                            dd bs="$remaining" count=1 2>/dev/null || {
+                                exitcode="$?"
+                                if [ "$exitcode" -eq 141 ]; then
+                                    error "dd got SIGPIPE"
+                                    kill -PIPE "$script_pid"
+                                else
+                                    error "dd exited with code $exitcode"
+                                    kill -USR1 "$script_pid"
+                                fi
+                            }
+                        ) | (
+                            tee -a /dev/fd/4 4>&1 >&5 || {
+                                exitcode="$?"
+                                if [ "$exitcode" -eq 141 ]; then
+                                    error "tee got SIGPIPE"
+                                    kill -PIPE "$script_pid"
+                                else
+                                    error "tee exited with code $exitcode"
+                                    kill -USR1 "$script_pid"
+                                fi
+                            }
+                        ) | wc -c | tr -d '[:space:]'
+                    )"
+                } 5>&1
+
+                if [ "$read_len" -eq 0 ]; then
+                    error "decode error: unexpected EOF in message"
+                    exit 63
+                fi
+
+                remaining=$((remaining - read_len))
+            done
+
+            ;;
+        *)
+            error "decode error: bad prefix '$prefix'"
+            exit 65
+            ;;
+    esac
+done

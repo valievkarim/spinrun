@@ -1,4 +1,4 @@
-.PHONY: all x86 arm clean clean-all build-test install uninstall
+.PHONY: all x86 arm clean clean-all install uninstall benchmark test test-full
 
 .DELETE_ON_ERROR:
 
@@ -17,19 +17,31 @@ dl/arm/initramfs-virt: download.sh
 
 x86: x86/initramfs
 
-x86/initramfs: dl/x86/initramfs-virt buildinitramfs.sh Makefile $(shell find overlay)
+x86/base-initramfs: dl/x86/initramfs-virt build-base-initramfs.sh Makefile $(shell find overlay)
 	mkdir -p x86 tmp
 	cp dl/x86/arch.txt x86/arch.txt
 	cp dl/x86/vmlinuz-virt x86/vmlinuz
-	./buildinitramfs.sh dl/x86 x86/initramfs
+	./build-base-initramfs.sh dl/x86 x86/base-initramfs
+
+x86/initramfs: x86/base-initramfs dl/x86/initramfs-virt build-final-initramfs.sh build-base-initramfs.sh Makefile $(shell find overlay)
+	mkdir -p x86 tmp
+	cp dl/x86/arch.txt x86/arch.txt
+	cp dl/x86/vmlinuz-virt x86/vmlinuz
+	./build-final-initramfs.sh dl/x86 x86/base-initramfs x86/initramfs
 
 arm: arm/initramfs
 
-arm/initramfs: dl/arm/initramfs-virt buildinitramfs.sh Makefile $(shell find overlay)
+arm/base-initramfs: dl/arm/initramfs-virt build-base-initramfs.sh Makefile $(shell find overlay)
 	mkdir -p arm tmp
 	cp dl/arm/arch.txt arm/arch.txt
 	cp dl/arm/vmlinuz-virt arm/vmlinuz
-	./buildinitramfs.sh dl/arm arm/initramfs
+	./build-base-initramfs.sh dl/arm arm/base-initramfs
+
+arm/initramfs: arm/base-initramfs dl/arm/initramfs-virt build-final-initramfs.sh build-base-initramfs.sh Makefile $(shell find overlay)
+	mkdir -p arm tmp
+	cp dl/arm/arch.txt arm/arch.txt
+	cp dl/arm/vmlinuz-virt arm/vmlinuz
+	./build-final-initramfs.sh dl/arm arm/base-initramfs arm/initramfs
 
 
 PREFIX ?= /usr/local
@@ -41,6 +53,7 @@ install: x86 arm
 	install -d "$(DESTDIR)$(LIBEXECDIR)"
 	install -d "$(DESTDIR)$(BINDIR)"
 	install -m 755 spinrun "$(DESTDIR)$(LIBEXECDIR)/"
+	install -m 755 spinrun-lp-decode "$(DESTDIR)$(LIBEXECDIR)/"
 	ln -sf spinrun "$(DESTDIR)$(LIBEXECDIR)/spinrun-x86"
 	ln -sf spinrun "$(DESTDIR)$(LIBEXECDIR)/spinrun-arm"
 	install -d "$(DESTDIR)$(LIBEXECDIR)/x86" "$(DESTDIR)$(LIBEXECDIR)/arm"
@@ -62,12 +75,31 @@ uninstall:
 	rm -f "$(DESTDIR)$(LIBEXECDIR)/spinrun" "$(DESTDIR)$(LIBEXECDIR)/spinrun-x86" "$(DESTDIR)$(LIBEXECDIR)/spinrun-arm"
 	rm -f "$(DESTDIR)$(LIBEXECDIR)/x86/arch.txt" "$(DESTDIR)$(LIBEXECDIR)/x86/vmlinuz" "$(DESTDIR)$(LIBEXECDIR)/x86/initramfs"
 	rm -f "$(DESTDIR)$(LIBEXECDIR)/arm/arch.txt" "$(DESTDIR)$(LIBEXECDIR)/arm/vmlinuz" "$(DESTDIR)$(LIBEXECDIR)/arm/initramfs"
+	rm -f "$(DESTDIR)$(LIBEXECDIR)/spinrun-lp-decode"
 	rmdir "$(DESTDIR)$(LIBEXECDIR)/x86" "$(DESTDIR)$(LIBEXECDIR)/arm" "$(DESTDIR)$(LIBEXECDIR)" || true
 
 clean:
-	rm -rf x86/* arm/* tmp/*
+	rm -rf x86/* arm/* tmp/* spinrun.tar.gz
+	@echo "Cleaned up build artifacts, to clean up downloads also, run 'make clean-all'"
 
 clean-all: clean
 	rm -rf dl/*
+	@echo "Cleaned up downloads"
 
-include Makefile.test.mk
+spinrun.tar.gz: .gitignore README.md Makefile spinrun spinrun-arm spinrun-x86 $(shell find overlay tests -type f -not -iname '*~') build-base-initramfs.sh build-final-initramfs.sh download.sh benchmark.sh spinrun-lp-decode
+	rm -rf tmp/spinrun
+	mkdir -p tmp/spinrun
+	rsync --relative -a $^ tmp/spinrun/
+	tar -C tmp --owner=0 --group=0 --numeric-owner -czf $@ spinrun
+
+benchmark: x86 arm
+	./benchmark.sh normal
+
+test: x86 arm spinrun.tar.gz
+	tests/tests-meta.sh run_tests_normal --color --tag $(ARGS)
+
+test-native: x86 arm spinrun.tar.gz
+	tests/tests-meta.sh run_tests_native --color --tag $(ARGS)
+
+test-full: x86 arm spinrun.tar.gz
+	tests/tests-meta.sh run_tests_full --color --tag $(ARGS)
