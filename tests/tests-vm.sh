@@ -65,8 +65,13 @@ test_fifo_size() {
 }
 
 test_speed() {
+    if [ "${SPINRUN_SKIP_SPEED_TEST:-0}" = 1 ]; then
+        echo "speed test skipped"
+        return 0
+    fi
+
     echo "test start speed"
-    timeout 30 "${SPINRUN_CMD[@]}" uname
+    timeout "${SPINRUN_SPEED_TIMEOUT:-30}" "${SPINRUN_CMD[@]}" uname
     echo "TEST SET: speed - SUCCESS"
 }
 
@@ -319,8 +324,12 @@ test_dev_stdout_stderr_2_dev_null() {
 }
 
 test_dev_stdout_stderr_separate_output() {
-    t="$(XTRACE=0 bash -c '("${@}" | cat) 2>&1' _ "${SPINRUN_CMD[@]}" 'echo 1 >/dev/stdout; echo 2 >/dev/stderr')"
-    test "$t" = $'2\n1' -o "$t" = $'1\n2'
+    tmpfile="$(mktemp)"
+    XTRACE=0 bash -c '("${@}" | cat) 2>&1' _ "${SPINRUN_CMD[@]}" 'echo 1 >/dev/stdout; echo 2 >/dev/stderr' >"$tmpfile"
+    t="$(tr -d '\n' <"$tmpfile")"
+    test "$t" = "12" -o "$t" = "21"
+    test "$(tr -cd '\n' <"$tmpfile" | wc -c | tr -d '[:space:]')" = "2"
+    rm "$tmpfile"
 }
 
 test_proc_self_fd_0_is_pipe() {

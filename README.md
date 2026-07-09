@@ -189,7 +189,7 @@ For KVM to work on Linux, you need to run as root or add your user to `kvm` grou
 
 - [download.sh](download.sh) - Downloads the kernel, initramfs, modloop (kernel modules archive), and minirootfs from [alpine release](https://dl-cdn.alpinelinux.org/alpine/)
 - [build-base-initramfs.sh](build-base-initramfs.sh) - Merges initramfs, modloop, minirootfs, and the `overlay/` directory into a base initramfs image
-- [build-final-initramfs.sh](build-final-initramfs.sh) - Boots the base initramfs with `spinrun`, installs `INITRAMFS_PACKAGES` (`podman` by default), and rebuilds the final initramfs
+- [build-final-initramfs.sh](build-final-initramfs.sh) - Boots the base initramfs with `spinrun`, installs `INITRAMFS_PACKAGES` (`podman podman-docker` by default), and rebuilds the final initramfs
 - [spinrun](spinrun) - Launches QEMU with the built initramfs, handles stdin/stdout/stderr, sends the command to be run, and receives the exit code back
 
 Inside the guest (overlay/ directory):

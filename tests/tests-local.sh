@@ -223,4 +223,51 @@ test_help_flag() {
 
 }
 
+test_qemu_supported_versions() {
+    tmpdir="$(mktemp -d)"
+
+    if (
+        set -o nounset -o errexit -o pipefail
+
+        cat >"$tmpdir/qemu-system-aarch64" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+    printf '%s\n' "$QEMU_TEST_VERSION_LINE"
+    exit 0
+fi
+echo "$0 should not be executed by test_qemu_supported_versions" >&2
+exit 127
+EOF
+        cp "$tmpdir/qemu-system-aarch64" "$tmpdir/qemu-system-x86_64"
+        chmod +x "$tmpdir/qemu-system-aarch64" "$tmpdir/qemu-system-x86_64"
+
+        for version_line in \
+            "QEMU emulator version 8.1.0" \
+            "QEMU emulator version 8.2.7" \
+            "QEMU emulator version 9.2.4" \
+            "QEMU emulator version 10.1.0" \
+            "QEMU emulator version 11.0.2" \
+            "QEMU emulator version 12.0.0"; do
+            PATH="$tmpdir:$PATH" QEMU_TEST_VERSION_LINE="$version_line" ./spinrun --help >/dev/null
+        done
+
+        for version_line in \
+            "QEMU emulator version 7.2.15" \
+            "QEMU emulator version 8.0.0"; do
+            err="$(mktemp)"
+            if PATH="$tmpdir:$PATH" QEMU_TEST_VERSION_LINE="$version_line" ./spinrun --help >/dev/null 2>"$err"; then
+                echo "spinrun accepted unsupported QEMU version: $version_line" >&2
+                exit 1
+            fi
+            grep -qF "QEMU version too old" "$err"
+            rm "$err"
+        done
+    ); then
+        rm -rf "$tmpdir"
+    else
+        rm -rf "$tmpdir"
+        return 1
+    fi
+}
+
 main "$@"

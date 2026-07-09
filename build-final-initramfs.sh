@@ -44,7 +44,7 @@ cp "${DL_DIR}/vmlinuz-virt" "${TARGET_DIR}/vmlinuz"
 cp "$BASE_INITRAMFS" "${TARGET_DIR}/initramfs"
 
 guest_dl_dir="/src/$DL_DIR_REL"
-guest_packages="${INITRAMFS_PACKAGES:-podman}"
+guest_packages="${INITRAMFS_PACKAGES:-podman podman-docker}"
 guest_tmpdir="${SPINRUN_GUEST_BUILD_TMPDIR:-/tmp/spinrun-build}"
 
 guest_cmd="$(printf 'apk add bash cpio zstd squashfs-tools && mkdir -p %q && cd /src && SPINRUN_BUILD_TMPDIR=%q INITRAMFS_PACKAGES=%q bash ./build-base-initramfs.sh %q /out/initramfs' "$guest_tmpdir" "$guest_tmpdir" "$guest_packages" "$guest_dl_dir")"
