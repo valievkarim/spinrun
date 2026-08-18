@@ -44,7 +44,16 @@ cp "${DL_DIR}/vmlinuz-virt" "${TARGET_DIR}/vmlinuz"
 cp "$BASE_INITRAMFS" "${TARGET_DIR}/initramfs"
 
 guest_dl_dir="/src/$DL_DIR_REL"
-guest_packages="${INITRAMFS_PACKAGES:-podman podman-docker}"
+# The package list is defined in the Makefile (INITRAMFS_PACKAGES ?= ...) and
+# passed down; explicitly empty is allowed (minimal image). Running this script
+# standalone requires setting it, so a bare run cannot silently drop packages.
+# (Explicit check: a ${VAR?msg} abort loses its exit status through the EXIT
+# trap on bash 3.2.)
+if [ -z "${INITRAMFS_PACKAGES+set}" ]; then
+    echo "set INITRAMFS_PACKAGES (see Makefile); use \"\" for a minimal image" >&2
+    exit 1
+fi
+guest_packages="$INITRAMFS_PACKAGES"
 guest_tmpdir="${SPINRUN_GUEST_BUILD_TMPDIR:-/tmp/spinrun-build}"
 
 guest_cmd="$(printf 'apk add bash cpio zstd squashfs-tools && mkdir -p %q && cd /src && SPINRUN_BUILD_TMPDIR=%q INITRAMFS_PACKAGES=%q bash ./build-base-initramfs.sh %q /out/initramfs' "$guest_tmpdir" "$guest_tmpdir" "$guest_packages" "$guest_dl_dir")"
@@ -52,7 +61,7 @@ guest_cmd="$(printf 'apk add bash cpio zstd squashfs-tools && mkdir -p %q && cd 
 SPINRUN_TARGET_DIR="$TARGET_DIR" ./spinrun \
     -v "$ORIG_DIR:/src:ro" \
     -v "$OUT_DIR:/out" \
-    --qemu-args -m "${SPINRUN_BUILD_MEM:-4096}" -- \
+    --qemu-args -m "${SPINRUN_BUILD_MEM:-2048}" -- \
     "$guest_cmd"
 
 cp "${OUT_DIR}/initramfs" "$INITRAMFS_DST"

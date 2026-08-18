@@ -60,15 +60,16 @@ sudo make install   # sudo make uninstall - to remove
 ## Usage
 
 ```sh
-./spinrun [--target x86|arm] [-p|--print] [-v host-dir:guest-dir[:ro]]... [--qemu-args <args> --] <command> [args...]
-./spinrun [--target x86|arm] [-p|--print] [-v host-dir:guest-dir[:ro]]... [--qemu-args <args> --] "<shell-command>"
+./spinrun [--target x86|arm] [--print] [-v host-dir:guest-dir[:ro]]... [-p host:guest[/udp]]... [--qemu-args <args> --] <command> [args...]
+./spinrun [--target x86|arm] [--print] [-v host-dir:guest-dir[:ro]]... [-p host:guest[/udp]]... [--qemu-args <args> --] "<shell-command>"
 ```
 
 Options:
 - `--target <x86|arm>` — Select target architecture (default is native host architecture)
 - `-v, --volume host-dir:guest-dir[:ro]` — Mount host directory at guest mountpoint (can be used multiple times)
+- `-p, --publish [bind:]host:guest[/udp]` — Forward host port to guest port (can be used multiple times); the bare form (`-p 8080:80`) binds all host interfaces
 - `--qemu-args <args> --` — Start a list of arguments passed directly to QEMU (must end with `--`)
-- `-p, --print` — Print qemu command to play with
+- `--print` — Print qemu command to play with
 
 All spinrun options should go before the `<command>`.
 

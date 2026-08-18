@@ -6,8 +6,8 @@ set -o nounset -o errexit -o pipefail
 print_help() {
     cat <<EOF
 Usage:
-  spinrun [--target x86|arm] [-v host:guest[:ro|:readonly]] [--qemu-args <args> --] [<command> [<args...>]]
-  spinrun [--target x86|arm] [-v host:guest[:ro|:readonly]] [--qemu-args <args> --] "<shell-command>"
+  spinrun [--target x86|arm] [-v host:guest[:ro|:readonly]] [-p host:guest[/udp]] [--qemu-args <args> --] [<command> [<args...>]]
+  spinrun [--target x86|arm] [-v host:guest[:ro|:readonly]] [-p host:guest[/udp]] [--qemu-args <args> --] "<shell-command>"
 
 Runs commands in a clean, disposable Linux VM.
 Each run starts from scratch — no state is preserved.
@@ -20,9 +20,13 @@ Options:
                          Mount host directory at guest mountpoint (can be used multiple times)
                          Example: -v ./src:/app mounts local src dir at /app in guest
                          Add :ro or :readonly for read-only mounts: -v ./src:/app:ro
+  -p, --publish [bind:]host:guest[/udp]
+                         Forward host port to guest port (can be used multiple times)
+                         Bare form binds all host interfaces: -p 8080:80
+                         Examples: -p 127.0.0.1:2222:22   -p 5353:53/udp
   --qemu-args <args>     Start a list of arguments passed directly to QEMU; must be closed with \`--\`
                          Example: --qemu-args -m 512 -smp 2 --
-  -p, --print            Print qemu command to play with
+  --print                Print qemu command to play with
 
 All spinrun options should go before the <command>.
 
@@ -39,6 +43,7 @@ Examples:
   spinrun-x86 ping 8.8.8.8                 # Shortcut for x86 target
   spinrun -v ./src:/app ls -la /app        # Mount local directory in guest
   spinrun -v ./src:/app:ro ls -la /app     # Mount local directory as read-only
+  spinrun -p 8080:80 "nc -l -p 80"         # Forward host port 8080 to guest port 80
   XTRACE=1 spinrun ls -la /                # Enable full debug tracing
 
 Environment:
@@ -82,23 +87,30 @@ EOF
 debug() { :; }
 error() { (echo "[ERROR] $*" >&2) || true; }
 
-# shellcheck disable=SC2329 # Called by signal traps.
-kill_descendants() {
-    local parent="$1"
-    local child
+signal_log() {
+    local now
+    local pid
 
-    while read -r child; do
-        kill_descendants "$child"
-        kill -TERM "$child" 2>/dev/null || true
-    done < <(pgrep -P "$parent" || true)
+    [[ -n "${SPINRUN_SIGNAL_LOG:-}" ]] || return 0
+
+    now="${EPOCHREALTIME:-$SECONDS}"
+    pid="${BASHPID:-$$}"
+    printf '%s pid=%s shell=%s ppid=%s qemu_pid=%s %s\n' \
+        "$now" "$pid" "$$" "${PPID:-?}" "${qemu_pid:-}" "$*" >>"$SPINRUN_SIGNAL_LOG" 2>/dev/null || true
 }
 
 # shellcheck disable=SC2329 # Called by signal traps.
 cleanup_and_resignal() {
     local signal="$1"
 
+    # No descendant teardown here: qemu runs in the foreground, so a group signal
+    # (terminal Ctrl-C, `timeout --signal`) reaches qemu and the relay stages
+    # directly and they die on their own. A signal delivered to only this pid
+    # (e.g. `kill -INT <pid>`) is NOT handled while qemu is running -- this shell
+    # is blocked in the exit-code command substitution and bash defers the trap
+    # until qemu exits. That is an accepted limitation of the foreground design.
+    signal_log "cleanup_and_resignal signal=$signal"
     trap - "$signal"
-    kill_descendants "$$"
     rm -rf "${TEMP_DIR:-}"
     kill "-$signal" "$$"
 }
@@ -115,36 +127,58 @@ quote_cmd() {
     ) 2>&1 | sed -n '/^++* : /,$p' | sed '1s/^++* : //'
 }
 
-for cmd in qemu-system-aarch64 qemu-system-x86_64 sed uname mktemp tty pgrep; do
+quote_shell_args() {
+    local sep=""
+    local arg
+
+    for arg in "$@"; do
+        printf '%s' "$sep"
+        arg=${arg//\'/\'\\\'\'}
+        printf "'%s'" "$arg"
+        sep=" "
+    done
+}
+
+check_command() {
+    cmd="$1"
     if ! command -v "$cmd" >/dev/null; then
         error "command $cmd not found"
         exit 1
     fi
-done
+}
 
-debug "my pid $$"
+check_qemu_version() {
+    qemu_bin="$1"
+    QEMU_VERSION="$("$qemu_bin" --version | sed -n 1p)"
 
-QEMU_VERSION="$(qemu-system-aarch64 --version | sed -n 1p)"
+    version=${QEMU_VERSION#*version } # e.g. "9.2.2"
+    major=${version%%.*}              # strip after first dot -> "9"
+    minor_tmp=${version#*.}           # strip before first dot -> "2.2"
+    minor=${minor_tmp%%.*}            # strip after next dot -> "2"
 
-version=${QEMU_VERSION#*version } # e.g. "9.2.2"
-major=${version%%.*}              # strip after first dot → "9"
-minor_tmp=${version#*.}           # strip before first dot → "2.2"
-minor=${minor_tmp%%.*}            # strip after next dot → "2"
-
-if ((major < 8 || (major == 8 && minor < 1))); then
-    error "QEMU version too old, need at least v8.1.0: '$QEMU_VERSION'"
-    exit 1
-fi
+    if ((major < 8 || (major == 8 && minor < 1))); then
+        error "QEMU version too old, need at least v8.1.0: '$QEMU_VERSION'"
+        exit 1
+    fi
+}
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+for cmd in sed uname mktemp tty pgrep; do
+    check_command "$cmd"
+done
+
 HOST_ARCH="$(uname -m | sed 's/arm64/aarch64/')"
 HOST_OS="$(uname)"
+
+debug "my pid $$"
+signal_log "main_start args=$*"
 
 QEMU_ARGS_USER=()
 TARGET=""
 PRINT_QEMU_CMD=0
 MOUNT_IDX=0
 MOUNT_CMD=""
+NIC_HOSTFWDS=""
 
 # Parse arguments
 while [[ $# -gt 0 ]]; do
@@ -181,7 +215,7 @@ while [[ $# -gt 0 ]]; do
 
             QEMU_ARGS_USER+=("-virtfs" "local,path=${host_path//,/,,},mount_tag=volume$MOUNT_IDX,security_model=none${virtfs_opts}")
 
-            guest_path_quoted="$(printf '%q' "$guest_path")"
+            guest_path_quoted="$(quote_shell_args "$guest_path")"
             MOUNT_CMD="${MOUNT_CMD}mkdir -p $guest_path_quoted && mount -t 9p volume$MOUNT_IDX $guest_path_quoted$mount_opts && "
             MOUNT_IDX=$((MOUNT_IDX + 1))
             shift 2
@@ -194,9 +228,48 @@ while [[ $# -gt 0 ]]; do
             done
             if [[ "${1:-}" == "--" ]]; then
                 shift
+            else
+                error "--qemu-args must be closed with --"
+                exit 1
             fi
             ;;
-        --print | -p)
+        -p | --publish)
+            if [[ -z "${2:-}" ]]; then
+                error "-p requires [bind:]hostport:guestport[/udp]"
+                exit 1
+            fi
+            publish_spec="$2"
+            publish_proto=tcp
+            case "$publish_spec" in
+                */udp)
+                    publish_proto=udp
+                    publish_spec="${publish_spec%/udp}"
+                    ;;
+                */tcp)
+                    publish_spec="${publish_spec%/tcp}"
+                    ;;
+            esac
+            IFS=':' read -r publish_a publish_b publish_c <<<"$publish_spec"
+            if [[ -n "${publish_c:-}" ]]; then
+                publish_bind="$publish_a"
+                publish_host="$publish_b"
+                publish_guest="$publish_c"
+            else
+                publish_bind=""
+                publish_host="$publish_a"
+                publish_guest="${publish_b:-}"
+            fi
+            if ! [[ "$publish_host" =~ ^[0-9]+$ && "$publish_guest" =~ ^[0-9]+$ ]]; then
+                error "invalid -p spec '$2', expected [bind:]hostport:guestport[/udp]"
+                exit 1
+            fi
+            # Bare form (no bind address) binds all host interfaces. The guest
+            # target is left implicit: slirp defaults to 10.0.2.15, which is
+            # exactly the static address spinrun-stage1 gives the guest's eth0.
+            NIC_HOSTFWDS="${NIC_HOSTFWDS},hostfwd=${publish_proto}:${publish_bind}:${publish_host}-:${publish_guest}"
+            shift 2
+            ;;
+        --print)
             PRINT_QEMU_CMD=1
             shift
             ;;
@@ -209,6 +282,20 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+# Port forwards ride on spinrun's own -nic; a user-supplied network option
+# would create a SECOND nic on a separate slirp instance (or, for -nic none,
+# be silently defeated), so reject the combination instead of misbehaving.
+if [[ -n "$NIC_HOSTFWDS" ]]; then
+    for qemu_arg in ${QEMU_ARGS_USER[@]+"${QEMU_ARGS_USER[@]}"}; do
+        case "$qemu_arg" in
+            -nic | -netdev | -net)
+                error "-p cannot be combined with $qemu_arg in --qemu-args"
+                exit 1
+                ;;
+        esac
+    done
+fi
 
 CMD_ARGS=("$@")
 
@@ -295,10 +382,17 @@ fi
 
 case "$GUEST_ARCH" in
     "aarch64")
+        QEMU_BIN=qemu-system-aarch64
         BASE_QEMU_CMD=(
-            qemu-system-aarch64
+            "$QEMU_BIN"
             -M virt
         )
+        # Without -p there is deliberately NO explicit -nic here: qemu then
+        # creates its default user-mode nic (already virtio-net-pci on -M virt),
+        # and `--qemu-args -nic none --` can disable networking entirely.
+        if [[ -n "$NIC_HOSTFWDS" ]]; then
+            BASE_QEMU_CMD+=(-nic "user,model=virtio-net-pci${NIC_HOSTFWDS}")
+        fi
         KERNEL_ARGS=()
         case "$ACCEL" in
             "hvf" | "kvm")
@@ -310,10 +404,11 @@ case "$GUEST_ARCH" in
         esac
         ;;
     "x86_64")
+        QEMU_BIN=qemu-system-x86_64
         BASE_QEMU_CMD=(
-            qemu-system-x86_64
+            "$QEMU_BIN"
             -M pc
-            -nic "user,model=virtio-net-pci"
+            -nic "user,model=virtio-net-pci${NIC_HOSTFWDS}"
         )
         KERNEL_ARGS=(
             console=ttyS0
@@ -332,6 +427,9 @@ case "$GUEST_ARCH" in
         exit 1
         ;;
 esac
+
+check_command "$QEMU_BIN"
+check_qemu_version "$QEMU_BIN"
 
 BASE_QEMU_CMD+=(
     -m 2048
@@ -456,8 +554,7 @@ if [[ ${#CMD_ARGS[@]} -gt 0 ]]; then
     if [[ ${#CMD_ARGS[@]} -eq 1 ]]; then
         cmd_to_run="${CMD_ARGS[0]}"
     else
-        cmd_to_run="$(printf "%q " "${CMD_ARGS[@]}")"
-        cmd_to_run="${cmd_to_run% }"
+        cmd_to_run="$(quote_shell_args "${CMD_ARGS[@]}")"
     fi
 
     if [[ -n "$MOUNT_CMD" ]]; then
@@ -539,9 +636,60 @@ process_stream() {
     fi
 }
 
+qemu_pid=
+
+# shellcheck disable=SC2329 # Called by signal traps.
+# qemu runs in the foreground, so there is no pid to kill here: a group signal
+# (terminal Ctrl-C, `timeout --signal`) reaches qemu directly and it has already
+# exited by the time this deferred trap runs. This just maps the received signal
+# to its conventional exit code.
+report_signal_exit() {
+    local signal="$1"
+
+    signal_log "report_signal_exit signal=$signal"
+    trap - INT TERM QUIT
+    case "$signal" in
+        INT) exit 130 ;;
+        QUIT) exit 131 ;;
+        TERM) exit 143 ;;
+        *) exit 127 ;;
+    esac
+}
+
+run_qemu() {
+    local qemu_status=0
+
+    signal_log "run_qemu_start"
+    qemu_pid=
+    exec 3<&0
+
+    trap 'report_signal_exit INT' INT
+    trap 'report_signal_exit TERM' TERM
+    trap 'report_signal_exit QUIT' QUIT
+    signal_log "run_qemu_traps_installed"
+
+    signal_log "run_qemu_before_qemu_start"
+    # Run qemu in the FOREGROUND. A foreground child receives INT/TERM/QUIT
+    # directly (SIG_DFL, or its own handler) and this shell waits for it in the
+    # internal command wait -- there is no `&`, so no `qemu_pid="$!"` gap to race
+    # and nothing to orphan (qemu is reaped before this shell continues). A
+    # signal arriving while qemu runs is deferred (bash holds a foreground
+    # command's trap until it exits) and then dispatched to report_signal_exit,
+    # which reports it as exit 130/131/143.
+    "${QEMU_CMD[@]}" 18>&1 1>&11 <&3 || qemu_status="$?"
+    signal_log "run_qemu_done status=$qemu_status"
+
+    trap - INT TERM QUIT
+    exec 3<&-
+    signal_log "run_qemu_return status=$qemu_status"
+    return "$qemu_status"
+}
+
 exitcode=
+signal_log "exitcode_capture_start"
 {
     exitcode="$(
+        signal_log "command_substitution_start"
         {
             {
                 {
@@ -550,9 +698,8 @@ exitcode=
                     # helper processes so QEMU does not write directly to the final fds.
 
                     # First stderr, keeping stdout in fd 11. The decoder sends stderr to fd 2.
-                    {
-                        "${QEMU_CMD[@]}" 18>&1 1>&11
-                    } | (
+                    signal_log "pipeline_before_run_qemu"
+                    run_qemu | (
                         process_stream "$decode_stream_cmd" "E" >&2
                     )
 
@@ -576,14 +723,20 @@ exitcode=
             read -r innercode && printf C >&17 && echo "exitcode received" >&16 && cat >/dev/null && echo "exitcode port drained" >&16 && printf '%s\n' "$innercode"
         )
     )"
+    signal_log "exitcode_capture_done exitcode=$exitcode"
 
     # exitcode captured, now recover stdout from fd 11 to fd 1 where it should be
     # and save vm console log from fd 16 to a file
-} 11>&1 16>"${TEMP_DIR}/console.log" 19>&2 || exitcode=
+} 11>&1 16>"${TEMP_DIR}/console.log" 19>&2 || {
+    capture_status="$?"
+    signal_log "exitcode_capture_failed status=$capture_status"
+    exitcode=
+}
 
 exec 17>&-
 
 debug "exitcode: $exitcode"
+signal_log "main_exitcode_check exitcode=$exitcode"
 if [[ -z "$exitcode" ]]; then
     error "exitcode not received from guest"
     error "console log is at ${TEMP_DIR}/console.log"

@@ -28,13 +28,38 @@ export TERM=xterm-256color
 
 if ip link show eth0 >/dev/null 2>&1; then
     ip link set eth0 up
-    ip addr add 10.0.2.20/24 dev eth0
+    # 10.0.2.15 is slirp's canonical guest address and the default target of
+    # hostfwd port forwards -- keep them in sync (see -p in spinrun).
+    ip addr add 10.0.2.15/24 dev eth0
     ip route add default via 10.0.2.2
     echo "nameserver 10.0.2.3" >/etc/resolv.conf
 fi
 
-mem_kb=$(awk '/MemTotal:/ {print $2}' /proc/meminfo)
-size_to_use=$((mem_kb - 200 * 1024))
+mem_kb="$(awk '/MemTotal:/ {print $2; exit}' /proc/meminfo)"
+if [ -z "$mem_kb" ]; then
+    echo "spinrun: could not read MemTotal from /proc/meminfo" >&2
+    poweroff -f
+fi
+
+min_mem_kb=$((256 * 1024))
+if [ "$mem_kb" -lt "$min_mem_kb" ]; then
+    echo "spinrun: not enough memory: need at least ${min_mem_kb}KiB, got ${mem_kb}KiB" >&2
+    poweroff -f
+fi
+
+# Leave memory outside root tmpfs for the kernel, QEMU devices, shell, and
+# userspace processes. Use 10% of guest RAM, but keep it within practical bounds.
+reserve_kb=$((mem_kb / 10))
+min_reserve_kb=$((128 * 1024))
+max_reserve_kb=$((1024 * 1024))
+
+if [ "$reserve_kb" -lt "$min_reserve_kb" ]; then
+    reserve_kb="$min_reserve_kb"
+elif [ "$reserve_kb" -gt "$max_reserve_kb" ]; then
+    reserve_kb="$max_reserve_kb"
+fi
+
+size_to_use=$((mem_kb - reserve_kb))
 mount -o remount,"size=${size_to_use}k" /
 
 exec unshare --mount sh -c '

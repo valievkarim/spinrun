@@ -10,7 +10,10 @@ TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 SPINRUN_META_SMALL_MEM="${SPINRUN_META_SMALL_MEM:-4096}"
 SPINRUN_META_BIG_MEM="${SPINRUN_META_BIG_MEM:-6024}"
-SPINRUN_META_INSTALL_MEM="${SPINRUN_META_INSTALL_MEM:-8192}"
+# Outer VM for the install tests, which run `make` INSIDE it: sized as the
+# inner build VM (SPINRUN_BUILD_MEM, 2048) + the outer guest's RAM-backed
+# workspace for downloads/images + OS overhead.
+SPINRUN_META_INSTALL_MEM="${SPINRUN_META_INSTALL_MEM:-6144}"
 SPINRUN_META_NESTED_MEM="${SPINRUN_META_NESTED_MEM:-2048}"
 
 main() {
@@ -20,8 +23,11 @@ main() {
     fi
     FUNC="$1"
     shift
-    "$FUNC" "$@"
-    echo "$FUNC done successfully" >&2
+    if spinrun_run_logged "meta-$FUNC" "$(quote_cmd "$0" "$FUNC" "$@")" "$FUNC" "$@"; then
+        echo "$FUNC done successfully" >&2
+    else
+        exit $?
+    fi
 }
 
 run_tests_full() {

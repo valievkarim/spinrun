@@ -25,8 +25,11 @@ main() {
         exit 1
     fi
 
-    "$FUNC" "$@"
-    echo "$FUNC done successfully" >&2
+    if spinrun_run_logged "local-$FUNC" "$(quote_cmd "$0" "$FUNC" "$@")" "$FUNC" "$@"; then
+        echo "$FUNC done successfully" >&2
+    else
+        exit $?
+    fi
 }
 
 run_local_all() {
@@ -36,18 +39,29 @@ run_local_all() {
     echo "run_local_all"
 }
 
-test_quote_cmd_1() {
-    tf="$(mktemp)"
-    quote_cmd "a" 'aaa
-bbb' 'c$e"' >"$tf"
-    if [ "$(cat "$tf")" = "a 'aaa
-bbb' 'c\$e\"'" ]; then
+assert_quote_cmd_output() {
+    local tf="$1"
+    local expected_old_bash="$2"
+    local expected_new_bash="$3"
+    local actual
+
+    actual="$(cat "$tf")"
+    if [ "$actual" = "$expected_old_bash" ] || [ "$actual" = "$expected_new_bash" ]; then
         echo 'quote_cmd returned correct value' >&2
     else
         echo 'quote_cmd returned incorrect value:' >&2
         cat "$tf" >&2
         echo >&2
+        return 1
     fi
+}
+
+test_quote_cmd_1() {
+    tf="$(mktemp)"
+    quote_cmd "a" 'aaa
+bbb' 'c$e"' >"$tf"
+    assert_quote_cmd_output "$tf" "a 'aaa
+bbb' 'c\$e\"'" "a \$'aaa\\nbbb' 'c\$e\"'"
     rm "$tf"
 }
 
@@ -62,14 +76,8 @@ test_quote_cmd_3() {
         quote_cmd "a" 'aaa
 + : bbb' 'c$e"' >"$tf"
     )
-    if [ "$(cat "$tf")" = "a 'aaa
-+ : bbb' 'c\$e\"'" ]; then
-        echo 'quote_cmd returned correct value' >&2
-    else
-        echo 'quote_cmd returned incorrect value:' >&2
-        cat "$tf" >&2
-        echo >&2
-    fi
+    assert_quote_cmd_output "$tf" "a 'aaa
++ : bbb' 'c\$e\"'" "a \$'aaa\\n+ : bbb' 'c\$e\"'"
     rm "$tf"
 }
 
@@ -80,14 +88,8 @@ test_quote_cmd_4() {
         quote_cmd "a" 'aaa
 + : bbb' 'c$e"' >"$tf"
     )
-    if [ "$(cat "$tf")" = "a 'aaa
-+ : bbb' 'c\$e\"'" ]; then
-        echo 'quote_cmd returned correct value' >&2
-    else
-        echo 'quote_cmd returned incorrect value:' >&2
-        cat "$tf" >&2
-        echo >&2
-    fi
+    assert_quote_cmd_output "$tf" "a 'aaa
++ : bbb' 'c\$e\"'" "a \$'aaa\\n+ : bbb' 'c\$e\"'"
     rm "$tf"
 }
 
@@ -107,11 +109,14 @@ bbb' >"$tf" 2>&1
         echo "correct" >&2
     fi
 
-    if diff "$tf" <(printf "\033[31mtest failed:\033[0m test 'abc
+    expected_old_bash="$(printf "\033[31mtest failed:\033[0m test 'abc
 aaa' = 'abc
 aaa
 bbb'
-"); then
+")"
+    expected_new_bash="$(printf '\033[31m')test failed:$(printf '\033[0m') test \$'abc\\naaa' = \$'abc\\naaa\\nbbb'"
+    actual="$(cat "$tf")"
+    if [ "$actual" = "$expected_old_bash" ] || [ "$actual" = "$expected_new_bash" ]; then
         echo "'test' func color output correct"
     else
         echo "'test' func color output incorrect : $tf"
@@ -144,6 +149,13 @@ test_local_fifo_size() {
     fi
     diff <(head -c $CHUNK /dev/zero) <(head -c $CHUNK <&3)
     rm "$t"
+}
+
+test_guest_runtime_avoids_mktemp_u() {
+    if grep -n "mktemp -u" overlay/usr/local/bin/spinrun-stage2 overlay/usr/local/bin/spinrun-lp-encode; then
+        echo "guest runtime scripts must not use mktemp -u" >&2
+        return 1
+    fi
 }
 
 test_lp_coding_1() {
@@ -223,7 +235,7 @@ test_help_flag() {
 
 }
 
-test_qemu_supported_versions() {
+test_help_does_not_require_qemu() {
     tmpdir="$(mktemp -d)"
 
     if (
@@ -231,14 +243,47 @@ test_qemu_supported_versions() {
 
         cat >"$tmpdir/qemu-system-aarch64" <<'EOF'
 #!/bin/sh
+echo "qemu-system-aarch64 should not be called by --help" >&2
+exit 99
+EOF
+        cp "$tmpdir/qemu-system-aarch64" "$tmpdir/qemu-system-x86_64"
+        chmod +x "$tmpdir/qemu-system-aarch64" "$tmpdir/qemu-system-x86_64"
+
+        PATH="$tmpdir:$PATH" ./spinrun --help >/dev/null
+    ); then
+        rm -rf "$tmpdir"
+    else
+        rm -rf "$tmpdir"
+        return 1
+    fi
+}
+
+test_qemu_supported_versions() {
+    tmpdir="$(mktemp -d)"
+
+    if (
+        set -o nounset -o errexit -o pipefail
+
+        target_dir="$tmpdir/target"
+        mkdir -p "$target_dir"
+        printf 'x86_64\n' >"$target_dir/arch.txt"
+        : >"$target_dir/vmlinuz"
+        : >"$target_dir/initramfs"
+
+        cat >"$tmpdir/qemu-system-x86_64" <<'EOF'
+#!/bin/sh
 if [ "${1:-}" = "--version" ]; then
     printf '%s\n' "$QEMU_TEST_VERSION_LINE"
     exit 0
 fi
-echo "$0 should not be executed by test_qemu_supported_versions" >&2
-exit 127
+printf '0\n' >&14
+exit 0
 EOF
-        cp "$tmpdir/qemu-system-aarch64" "$tmpdir/qemu-system-x86_64"
+        cat >"$tmpdir/qemu-system-aarch64" <<'EOF'
+#!/bin/sh
+echo "qemu-system-aarch64 should not be called for an x86_64 target" >&2
+exit 99
+EOF
         chmod +x "$tmpdir/qemu-system-aarch64" "$tmpdir/qemu-system-x86_64"
 
         for version_line in \
@@ -248,20 +293,190 @@ EOF
             "QEMU emulator version 10.1.0" \
             "QEMU emulator version 11.0.2" \
             "QEMU emulator version 12.0.0"; do
-            PATH="$tmpdir:$PATH" QEMU_TEST_VERSION_LINE="$version_line" ./spinrun --help >/dev/null
+            PATH="$tmpdir:$PATH" QEMU_TEST_VERSION_LINE="$version_line" SPINRUN_TARGET_DIR="$target_dir" ./spinrun true >/dev/null
         done
 
         for version_line in \
             "QEMU emulator version 7.2.15" \
             "QEMU emulator version 8.0.0"; do
             err="$(mktemp)"
-            if PATH="$tmpdir:$PATH" QEMU_TEST_VERSION_LINE="$version_line" ./spinrun --help >/dev/null 2>"$err"; then
+            if PATH="$tmpdir:$PATH" QEMU_TEST_VERSION_LINE="$version_line" SPINRUN_TARGET_DIR="$target_dir" ./spinrun true >/dev/null 2>"$err"; then
                 echo "spinrun accepted unsupported QEMU version: $version_line" >&2
                 exit 1
             fi
             grep -qF "QEMU version too old" "$err"
             rm "$err"
         done
+    ); then
+        rm -rf "$tmpdir"
+    else
+        rm -rf "$tmpdir"
+        return 1
+    fi
+}
+
+test_qemu_args_requires_terminator() {
+    err="$(mktemp)"
+
+    if ./spinrun --qemu-args -m 8G true >/dev/null 2>"$err"; then
+        echo "spinrun accepted unterminated --qemu-args" >&2
+        rm "$err"
+        return 1
+    fi
+
+    grep -qF -- "--qemu-args must be closed with --" "$err"
+    rm "$err"
+}
+
+test_publish_rejects_invalid_spec() {
+    err="$(mktemp)"
+
+    for bad in garbage 8080 8080:x :80 8080:80/icmp; do
+        if ./spinrun -p "$bad" true >/dev/null 2>"$err"; then
+            echo "spinrun accepted invalid -p spec '$bad'" >&2
+            rm "$err"
+            return 1
+        fi
+        if ! grep -qE "invalid -p spec|requires" "$err"; then
+            echo "unexpected error for -p '$bad':" >&2
+            cat "$err" >&2
+            rm "$err"
+            return 1
+        fi
+    done
+    rm "$err"
+}
+
+test_publish_conflicts_with_user_nic() {
+    err="$(mktemp)"
+
+    for netopt in -nic -netdev -net; do
+        if ./spinrun -p 8080:80 --qemu-args "$netopt" none -- true >/dev/null 2>"$err"; then
+            echo "spinrun accepted -p combined with $netopt" >&2
+            rm "$err"
+            return 1
+        fi
+        grep -qF -- "-p cannot be combined with $netopt" "$err" || {
+            cat "$err" >&2
+            rm "$err"
+            return 1
+        }
+    done
+    rm "$err"
+}
+
+test_download_verifies_checksums() {
+    tmpdir="$(mktemp -d)"
+
+    if (
+        set -o nounset -o errexit -o pipefail
+
+        src="$tmpdir/src"
+        bin="$tmpdir/bin"
+        out="$tmpdir/out"
+        mkdir -p "$src/boot" "$bin"
+
+        printf 'kernel' >"$src/boot/vmlinuz-virt"
+        printf 'modules' >"$src/boot/modloop-virt"
+        printf 'initramfs' >"$src/boot/initramfs-virt"
+        tar -C "$src" -czf "$src/alpine-netboot-3.21.3-x86_64.tar.gz" boot
+        printf 'alpine-minirootfs-3.21.3-x86_64.tar.gz\n' >"$src/alpine-minirootfs-3.21.3-x86_64.tar.gz"
+        printf 'netboot-sha256  alpine-netboot-3.21.3-x86_64.tar.gz\n' >"$src/alpine-netboot-3.21.3-x86_64.tar.gz.sha256"
+        printf 'minirootfs-sha256  alpine-minirootfs-3.21.3-x86_64.tar.gz\n' >"$src/alpine-minirootfs-3.21.3-x86_64.tar.gz.sha256"
+
+        cat >"$bin/curl" <<'EOF'
+#!/bin/sh
+set -o nounset -o errexit
+
+out=
+fail=0
+location=0
+show_error=0
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -o)
+            out="$2"
+            shift 2
+            ;;
+        --fail)
+            fail=1
+            shift
+            ;;
+        --location)
+            location=1
+            shift
+            ;;
+        --show-error)
+            show_error=1
+            shift
+            ;;
+        *)
+            url="$1"
+            shift
+            ;;
+    esac
+done
+
+test "$fail" = 1
+test "$location" = 1
+test "$show_error" = 1
+cp "$CURL_FIXTURE_DIR/${url##*/}" "$out"
+EOF
+
+        cat >"$bin/sha256sum" <<'EOF'
+#!/bin/sh
+set -o nounset -o errexit
+
+test "$1" = -c
+test "$2" = SHA256SUMS
+grep -qF "  alpine-netboot-3.21.3-x86_64.tar.gz" SHA256SUMS
+grep -qF "  alpine-minirootfs-3.21.3-x86_64.tar.gz" SHA256SUMS
+if [ "${SPINRUN_TEST_BAD_CHECKSUM:-0}" = 1 ]; then
+    echo "alpine-minirootfs-3.21.3-x86_64.tar.gz: FAILED"
+    exit 1
+fi
+EOF
+        chmod +x "$bin/curl" "$bin/sha256sum"
+
+        err="$(mktemp)"
+        if PATH="$bin:$PATH" CURL_FIXTURE_DIR="$src" ./download.sh x86_64 "" >/dev/null 2>"$err"; then
+            echo "download.sh accepted an empty destination" >&2
+            exit 1
+        fi
+        grep -qF "dest_dir must not be empty or /" "$err"
+        rm "$err"
+
+        PATH="$bin:$PATH" CURL_FIXTURE_DIR="$src" ./download.sh x86_64 "$out"
+
+        test "$(cat "$out/arch.txt")" = x86_64
+        test "$(cat "$out/vmlinuz-virt")" = kernel
+        test "$(cat "$out/modloop-virt")" = modules
+        test "$(cat "$out/initramfs-virt")" = initramfs
+        test "$(cat "$out/alpine-minirootfs.tar.gz")" = alpine-minirootfs-3.21.3-x86_64.tar.gz
+
+        if PATH="$bin:$PATH" CURL_FIXTURE_DIR="$src" SPINRUN_TEST_BAD_CHECKSUM=1 ./download.sh x86_64 "$out"; then
+            echo "download.sh accepted a bad checksum" >&2
+            exit 1
+        fi
+
+        rm "$bin/sha256sum"
+        for cmd in cat cp dirname grep gzip mkdir mv rm rmdir tar; do
+            ln -s "$(command -v "$cmd")" "$bin/$cmd"
+        done
+        cat >"$bin/shasum" <<'EOF'
+#!/bin/sh
+set -o nounset -o errexit
+
+test "$1" = -a
+test "$2" = 256
+test "$3" = -c
+test "$4" = SHA256SUMS
+grep -qF "  alpine-netboot-3.21.3-x86_64.tar.gz" SHA256SUMS
+grep -qF "  alpine-minirootfs-3.21.3-x86_64.tar.gz" SHA256SUMS
+EOF
+        chmod +x "$bin/shasum"
+
+        PATH="$bin" CURL_FIXTURE_DIR="$src" ./download.sh x86_64 "$out"
     ); then
         rm -rf "$tmpdir"
     else

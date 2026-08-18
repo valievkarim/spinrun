@@ -21,7 +21,7 @@ if [ "$(uname)" = "Darwin" ]; then
 else
     . /etc/os-release
     if [ "$ID" = "alpine" ]; then
-        apk add bash make squashfs-tools zstd qemu-system-aarch64 qemu-system-x86_64 curl
+        apk add bash make rsync tar squashfs-tools zstd qemu-system-aarch64 qemu-system-x86_64 curl
         if [ "$target" = "test-deps" ]; then
             apk add coreutils parallel pv
         fi
@@ -29,27 +29,27 @@ else
         apt-get update
         apt-get install --no-install-recommends -y software-properties-common gnupg
         add-apt-repository -y ppa:canonical-server/server-backports
-        apt-get install --no-install-recommends -y qemu-system make squashfs-tools zstd cpio curl ca-certificates procps
+        apt-get install --no-install-recommends -y qemu-system make rsync tar squashfs-tools zstd cpio curl ca-certificates procps
         if [ "$target" = "test-deps" ]; then
             apt-get install -y --no-install-recommends time parallel pv
         fi
     elif [ "$ID" = "ubuntu" ]; then
         apt-get update
-        apt-get install -y --no-install-recommends qemu-system make squashfs-tools zstd cpio curl ca-certificates procps
+        apt-get install -y --no-install-recommends qemu-system make rsync tar squashfs-tools zstd cpio curl ca-certificates procps
         if [ "$target" = "test-deps" ]; then
             apt-get install -y --no-install-recommends time parallel pv
         fi
-    elif [ "$ID" = "debian" ] && [ "${VERSION_ID%%.*}" = "12" ]; then
+    elif [ "$ID" = "debian" ] && [ "${VERSION_ID:-}" != "" ] && [ "${VERSION_ID%%.*}" = "12" ]; then
         echo 'deb http://deb.debian.org/debian bookworm-backports main' | tee /etc/apt/sources.list.d/bookworm-backports.list
         apt-get update
-        apt-get install --no-install-recommends -y make squashfs-tools zstd cpio curl ca-certificates procps
+        apt-get install --no-install-recommends -y make rsync tar squashfs-tools zstd cpio curl ca-certificates procps
         apt-get install --no-install-recommends -y -t bookworm-backports qemu-system
         if [ "$target" = "test-deps" ]; then
             apt-get install -y --no-install-recommends time parallel pv
         fi
     elif [ "$ID" = "debian" ]; then
         apt-get update
-        apt-get install --no-install-recommends -y qemu-system make squashfs-tools zstd cpio curl ca-certificates procps
+        apt-get install --no-install-recommends -y qemu-system make rsync tar squashfs-tools zstd cpio curl ca-certificates procps
         if [ "$target" = "test-deps" ]; then
             apt-get install -y --no-install-recommends time parallel pv
         fi

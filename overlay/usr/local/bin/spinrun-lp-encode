@@ -12,10 +12,11 @@ else
     CHUNK=8000
 fi
 
-FIFO="$(mktemp -u)"
+TMP_DIR="$(mktemp -d)"
+FIFO="$TMP_DIR/fifo"
 mkfifo "$FIFO"
 exec 3<>"$FIFO"
-rm "$FIFO"
+rm -rf "$TMP_DIR"
 
 debug "check fifo size"
 if timeout 100 head -c $CHUNK /dev/zero >&3; then

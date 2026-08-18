@@ -1,6 +1,13 @@
-.PHONY: all x86 arm clean clean-all install uninstall benchmark test test-full
+.PHONY: all x86 arm clean clean-all install uninstall benchmark test test-native test-full test-qemu-versions test-interrupt-stress test-distro-matrix
 
 .DELETE_ON_ERROR:
+
+NATIVE_TARGET := $(shell uname -m | sed -e "s/arm64/arm/; s/aarch64/arm/; s/x86_64/x86/")
+
+# Extra Alpine packages baked into the final initramfs. Override with e.g.
+# `make INITRAMFS_PACKAGES="podman podman-docker figlet"` or set it empty for a
+# minimal image.
+INITRAMFS_PACKAGES ?= podman podman-docker
 
 all: x86 arm
 	@echo "Build complete, images are in x86/ and arm/"
@@ -27,7 +34,7 @@ x86/initramfs: x86/base-initramfs dl/x86/initramfs-virt build-final-initramfs.sh
 	mkdir -p x86 tmp
 	cp dl/x86/arch.txt x86/arch.txt
 	cp dl/x86/vmlinuz-virt x86/vmlinuz
-	./build-final-initramfs.sh dl/x86 x86/base-initramfs x86/initramfs
+	INITRAMFS_PACKAGES="$(INITRAMFS_PACKAGES)" ./build-final-initramfs.sh dl/x86 x86/base-initramfs x86/initramfs
 
 arm: arm/initramfs
 
@@ -41,7 +48,7 @@ arm/initramfs: arm/base-initramfs dl/arm/initramfs-virt build-final-initramfs.sh
 	mkdir -p arm tmp
 	cp dl/arm/arch.txt arm/arch.txt
 	cp dl/arm/vmlinuz-virt arm/vmlinuz
-	./build-final-initramfs.sh dl/arm arm/base-initramfs arm/initramfs
+	INITRAMFS_PACKAGES="$(INITRAMFS_PACKAGES)" ./build-final-initramfs.sh dl/arm arm/base-initramfs arm/initramfs
 
 
 PREFIX ?= /usr/local
@@ -79,7 +86,13 @@ uninstall:
 	rmdir "$(DESTDIR)$(LIBEXECDIR)/x86" "$(DESTDIR)$(LIBEXECDIR)/arm" "$(DESTDIR)$(LIBEXECDIR)" || true
 
 clean:
-	rm -rf x86/* arm/* tmp/* spinrun.tar.gz
+	rm -rf x86/* arm/* spinrun.tar.gz
+	mkdir -p tmp
+	for path in tmp/*; do \
+		[ "$$path" = "tmp/test-logs" ] && continue; \
+		[ -e "$$path" ] || continue; \
+		rm -rf "$$path"; \
+	done
 	@echo "Cleaned up build artifacts, to clean up downloads also, run 'make clean-all'"
 
 clean-all: clean
@@ -98,8 +111,17 @@ benchmark: x86 arm
 test: x86 arm spinrun.tar.gz
 	tests/tests-meta.sh run_tests_normal --color --tag $(ARGS)
 
-test-native: x86 arm spinrun.tar.gz
+test-native: $(NATIVE_TARGET) spinrun.tar.gz
 	tests/tests-meta.sh run_tests_native --color --tag $(ARGS)
 
 test-full: x86 arm spinrun.tar.gz
 	tests/tests-meta.sh run_tests_full --color --tag $(ARGS)
+
+test-qemu-versions: spinrun.tar.gz
+	tests/test-qemu-versions.sh $(ARGS)
+
+test-interrupt-stress:
+	tests/test-interrupt-stress.sh $(ARGS)
+
+test-distro-matrix:
+	tests/test-distro-matrix.sh $(ARGS)

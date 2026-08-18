@@ -19,15 +19,47 @@ DL_DIR="$2"
     exit 1
 }
 
+if [ -z "$DL_DIR" ] || [ "$DL_DIR" = "/" ]; then
+    echo "dest_dir must not be empty or /" >&2
+    exit 1
+fi
+
 VER="3.21.3"
 URL="https://dl-cdn.alpinelinux.org/alpine/v${VER%.*}/releases/${ARCH}"
+NETBOOT_TARBALL="alpine-netboot-${VER}-${ARCH}.tar.gz"
+MINIROOTFS_TARBALL="alpine-minirootfs-${VER}-${ARCH}.tar.gz"
 
-rm -f "${DL_DIR}"/{arch.txt,vmlinuz-virt,modloop-virt,initramfs-virt,alpine-minirootfs.tar.gz}
+verify_sha256sums() {
+    if command -v sha256sum >/dev/null; then
+        sha256sum -c SHA256SUMS
+    elif command -v shasum >/dev/null; then
+        shasum -a 256 -c SHA256SUMS
+    else
+        echo "Need sha256sum or shasum to verify downloads" >&2
+        exit 1
+    fi
+}
 
+mkdir -p "${DL_DIR}"
 cd "${DL_DIR}"
+
+rm -f arch.txt vmlinuz-virt modloop-virt initramfs-virt alpine-minirootfs.tar.gz SHA256SUMS
+rm -f alpine-netboot-*.tar.gz alpine-netboot-*.tar.gz.sha256
+rm -f alpine-minirootfs-*.tar.gz alpine-minirootfs-*.tar.gz.sha256
+
 echo "${ARCH}" >arch.txt
 
-curl -o vmlinuz-virt "${URL}/netboot/vmlinuz-virt"
-curl -o modloop-virt "${URL}/netboot/modloop-virt"
-curl -o alpine-minirootfs.tar.gz "${URL}/alpine-minirootfs-${VER}-${ARCH}.tar.gz"
-curl -o initramfs-virt "${URL}/netboot/initramfs-virt"
+curl --fail --location --show-error -o "${NETBOOT_TARBALL}" "${URL}/${NETBOOT_TARBALL}"
+curl --fail --location --show-error -o "${MINIROOTFS_TARBALL}" "${URL}/${MINIROOTFS_TARBALL}"
+curl --fail --location --show-error -o "${NETBOOT_TARBALL}.sha256" "${URL}/${NETBOOT_TARBALL}.sha256"
+curl --fail --location --show-error -o "${MINIROOTFS_TARBALL}.sha256" "${URL}/${MINIROOTFS_TARBALL}.sha256"
+cat "${NETBOOT_TARBALL}.sha256" "${MINIROOTFS_TARBALL}.sha256" >SHA256SUMS
+
+verify_sha256sums
+mv "${MINIROOTFS_TARBALL}" alpine-minirootfs.tar.gz
+
+tar -xzf "${NETBOOT_TARBALL}" boot/vmlinuz-virt boot/modloop-virt boot/initramfs-virt
+mv boot/vmlinuz-virt vmlinuz-virt
+mv boot/modloop-virt modloop-virt
+mv boot/initramfs-virt initramfs-virt
+rmdir boot
