@@ -58,7 +58,10 @@ cat "${NETBOOT_TARBALL}.sha256" "${MINIROOTFS_TARBALL}.sha256" >SHA256SUMS
 verify_sha256sums
 mv "${MINIROOTFS_TARBALL}" alpine-minirootfs.tar.gz
 
-tar -xzf "${NETBOOT_TARBALL}" boot/vmlinuz-virt boot/modloop-virt boot/initramfs-virt
+# -m: extract with CURRENT mtimes, not the archive's. The Makefile rule is
+# "dl/<arch>/initramfs-virt: download.sh"; with archive timestamps (older than
+# download.sh) the target looks eternally stale and every make re-downloads.
+tar -xmzf "${NETBOOT_TARBALL}" boot/vmlinuz-virt boot/modloop-virt boot/initramfs-virt
 mv boot/vmlinuz-virt vmlinuz-virt
 mv boot/modloop-virt modloop-virt
 mv boot/initramfs-virt initramfs-virt
